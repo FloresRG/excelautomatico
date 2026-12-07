@@ -883,12 +883,12 @@ export class AutomationService {
         // 1. Si el propio DataTables dice explícitamente 0 registros
         if (infoText) {
           const zeroPatterns = [
-            /total de 0\b/i,
-            /del 0 al 0\b/i,
-            /0 a 0 de 0\b/i,
-            /0 de un total de 0\b/i,
-            /0 registros\b/i,
-            /no entries\b/i,
+            /\btotal de 0\b/i,
+            /\bdel 0 al 0\b/i,
+            /\b0 a 0 de 0\b/i,
+            /\b0 de un total de 0\b/i,
+            /\b0 registros\b/i,
+            /\bno entries\b/i,
           ];
           for (const pattern of zeroPatterns) {
             if (pattern.test(infoText)) {
