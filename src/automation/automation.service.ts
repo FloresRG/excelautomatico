@@ -757,8 +757,9 @@ export class AutomationService {
         const input = document.getElementById('startDate1') as HTMLInputElement;
         if (input) {
           input.value = fechaValue;
-          input.dispatchEvent(new Event('change', { bubbles: true }));
+          input.setAttribute('value', fechaValue);
           input.dispatchEvent(new Event('input', { bubbles: true }));
+          input.dispatchEvent(new Event('change', { bubbles: true }));
         }
       }, fecha);
 
@@ -782,27 +783,54 @@ export class AutomationService {
       console.log(
         '🖱️ [REPORT-UPDATE] Clic en "#fondoreportes" para consultar últimos movimientos...',
       );
-      await page.click('#fondoreportes');
+      let navigated = false;
+      await Promise.all([
+        page
+          .waitForNavigation({ waitUntil: 'domcontentloaded', timeout: 35000 })
+          .then(() => {
+            navigated = true;
+          })
+          .catch((err) => {
+            console.warn(
+              '⚠️ [REPORT-UPDATE] waitForNavigation finalizó sin navegación completa:',
+              err.message,
+            );
+          }),
+        page.click('#fondoreportes'),
+      ]);
 
       console.log(
-        '⏳ [REPORT-UPDATE] Esperando respuesta del servidor y carga de datos...',
+        `⏳ [REPORT-UPDATE] Respuesta recibida (navegación: ${navigated ? 'sí' : 'no'}). Esperando carga completa de datos...`,
       );
-      await Promise.race([
-        page
-          .waitForSelector(
-            '.dataTables_processing, .blockUI, div[id*="loading"], div[class*="loading"]',
-            { state: 'hidden', timeout: 8000 },
-          )
-          .catch(() => {}),
-        page.waitForLoadState('networkidle', { timeout: 8000 }).catch(() => {}),
-      ]);
+      await page.waitForLoadState('load', { timeout: 15000 }).catch(() => {});
+      await page
+        .waitForLoadState('networkidle', { timeout: 8000 })
+        .catch(() => {});
+
+      // Si el POST redirigió a login / sesión expirada, no continuar con falso "sin registros"
+      if (!(await this.isAlreadyLoggedIn(page))) {
+        console.error(
+          '❌ [REPORT-UPDATE] La sesión expiró o redirigió fuera de reportes tras actualizar.',
+        );
+        await this.saveDebugSnapshot(page, 'update_sesion_expirada');
+        return false;
+      }
+
+      await page
+        .waitForSelector('#table', { state: 'attached', timeout: 10000 })
+        .catch(() => {});
 
       const exportBtn = page.locator(this.excelBtnSelector).first();
       await exportBtn
-        .waitFor({ state: 'visible', timeout: 10000 })
+        .waitFor({ state: 'visible', timeout: 15000 })
         .catch(() => {});
 
-      console.log('✅ [REPORT-UPDATE] Reporte actualizado exitosamente.');
+      const appliedDate = await page
+        .$eval('#startDate1', (el) => (el as HTMLInputElement).value)
+        .catch(() => '');
+      console.log(
+        `✅ [REPORT-UPDATE] Reporte actualizado exitosamente (fecha en formulario: ${appliedDate || 'N/A'}, solicitada: ${fecha}).`,
+      );
       return true;
     } catch (error: any) {
       console.error(
@@ -843,7 +871,13 @@ export class AutomationService {
       await this.randomDelay(400, 700);
 
       const result = await page.evaluate(() => {
-        const infoEl = document.querySelector('#table_info, .dataTables_info');
+        const tableEl =
+          document.querySelector('#table') ||
+          document.querySelector('table.dataTable');
+        const infoEl =
+          document.querySelector('#table_info') ||
+          tableEl?.closest('.dataTables_wrapper')?.querySelector('.dataTables_info') ||
+          document.querySelector('.dataTables_info');
         const infoText = infoEl ? (infoEl.textContent || '').trim() : '';
 
         // 1. Si el propio DataTables dice explícitamente 0 registros
@@ -863,10 +897,10 @@ export class AutomationService {
           }
         }
 
-        // 2. Revisar si hay celda con la clase oficial de vacío de DataTables (.dataTables_empty)
-        const emptyCell = document.querySelector(
-          '#table tbody td.dataTables_empty, table.dataTable tbody td.dataTables_empty, .dataTables_empty',
-        );
+        // 2. Revisar si hay celda con la clase oficial de vacío de DataTables (.dataTables_empty) en la tabla principal
+        const emptyCell = tableEl
+          ? tableEl.querySelector('tbody td.dataTables_empty')
+          : document.querySelector('.dataTables_empty');
         if (emptyCell) {
           return {
             hasRecords: false,
@@ -876,12 +910,10 @@ export class AutomationService {
           };
         }
 
-        // 3. Inspeccionar directamente las filas del tbody
-        const rows = Array.from(
-          document.querySelectorAll(
-            '#table tbody tr, table.dataTable tbody tr',
-          ),
-        );
+        // 3. Inspeccionar directamente las filas del tbody de la tabla principal
+        const rows = tableEl
+          ? Array.from(tableEl.querySelectorAll('tbody tr'))
+          : [];
         if (!rows || rows.length === 0) {
           return { hasRecords: false, count: 0, infoText: 'Tbody sin filas' };
         }
